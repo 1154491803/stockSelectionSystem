@@ -10,7 +10,7 @@ from typing import Callable, List, Optional
 import threading
 import time
 
-from config import Config, get_config
+from src.config import Config, get_config
 
 
 class Scheduler:

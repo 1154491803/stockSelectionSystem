@@ -123,12 +123,24 @@ class Config:
     
     @classmethod
     def load(cls, config_path: Optional[str] = None) -> 'Config':
-        """从配置文件加载配置"""
+        """从配置文件加载配置（支持JSON和YAML）"""
         config = cls()
         
         if config_path and os.path.exists(config_path):
             with open(config_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
+                content = f.read()
+            
+            # 根据文件扩展名选择解析器
+            if config_path.endswith(('.yaml', '.yml')):
+                try:
+                    import yaml
+                    data = yaml.safe_load(content)
+                except ImportError:
+                    raise ImportError("YAML配置需要安装pyyaml: pip install pyyaml")
+            else:
+                data = json.loads(content)
+            
+            if data:
                 config._load_from_dict(data)
         
         config._load_from_env()
@@ -152,10 +164,19 @@ class Config:
             self.data.data_root = os.getenv('DATA_ROOT')
     
     def save(self, config_path: str) -> None:
-        """保存配置到文件"""
+        """保存配置到文件（支持JSON和YAML）"""
         data = self._to_dict()
-        with open(config_path, 'w', encoding='utf-8') as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
+        
+        if config_path.endswith(('.yaml', '.yml')):
+            try:
+                import yaml
+                with open(config_path, 'w', encoding='utf-8') as f:
+                    yaml.dump(data, f, allow_unicode=True, default_flow_style=False)
+            except ImportError:
+                raise ImportError("YAML配置需要安装pyyaml: pip install pyyaml")
+        else:
+            with open(config_path, 'w', encoding='utf-8') as f:
+                json.dump(data, f, indent=2, ensure_ascii=False)
     
     def _to_dict(self) -> Dict[str, Any]:
         """转换为字典"""

@@ -173,8 +173,9 @@ class MacroAnalyzer:
 class MacroDataLoader:
     """宏观数据加载器"""
     
-    def __init__(self, config: Optional[Config] = None):
+    def __init__(self, config: Optional[Config] = None, seed: int = 42):
         self.config = config or get_config()
+        self.rng = np.random.default_rng(seed)
     
     def get_macro_indicators(self, start_date: datetime, end_date: datetime) -> List[MacroIndicator]:
         """获取宏观指标序列"""
@@ -183,11 +184,11 @@ class MacroDataLoader:
         
         indicators = []
         for date in dates:
-            # 模拟数据
-            cpi_yoy = np.random.normal(2.5, 0.5)
-            pmi = np.random.normal(50, 3)
-            m1_growth = np.random.normal(8, 2)
-            m2_growth = np.random.normal(10, 2)
+            # 使用固定种子的确定性模拟数据
+            cpi_yoy = self.rng.normal(2.5, 0.5)
+            pmi = self.rng.normal(50, 3)
+            m1_growth = self.rng.normal(8, 2)
+            m2_growth = self.rng.normal(10, 2)
             
             indicator = MacroIndicator(
                 date=date,

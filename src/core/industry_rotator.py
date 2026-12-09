@@ -140,8 +140,9 @@ class IndustryRotator:
 class IndustryDataLoader:
     """行业数据加载器"""
     
-    def __init__(self, config: Optional[Config] = None):
+    def __init__(self, config: Optional[Config] = None, seed: int = 42):
         self.config = config or get_config()
+        self.rng = np.random.default_rng(seed)
     
     def load_industry_indices(self, start_date: datetime, end_date: datetime,
                                industry_codes: List[str]) -> Dict[str, pd.DataFrame]:
@@ -150,13 +151,13 @@ class IndustryDataLoader:
         
         for code in industry_codes:
             dates = pd.date_range(start=start_date, end=end_date, freq='D')
-            prices = np.random.normal(1000, 50, len(dates)).cumsum()
+            prices = self.rng.normal(1000, 50, len(dates)).cumsum()
             
             industry_data[code] = pd.DataFrame({
                 'date': dates,
                 'close': prices,
-                'volume': np.random.normal(1000000, 200000, len(dates)),
-                'return': np.random.normal(0.002, 0.015, len(dates))
+                'volume': self.rng.normal(1000000, 200000, len(dates)),
+                'return': self.rng.normal(0.002, 0.015, len(dates))
             }).set_index('date')
         
         return industry_data

@@ -11,6 +11,7 @@ from .helpers import (
     normalize,
     rank_values
 )
+from .logger import setup_logger, get_logger, init_logging
 
 __all__ = [
     'format_price',
@@ -19,5 +20,8 @@ __all__ = [
     'calculate_std',
     'safe_divide',
     'normalize',
-    'rank_values'
+    'rank_values',
+    'setup_logger',
+    'get_logger',
+    'init_logging',
 ]
