@@ -30,6 +30,8 @@ from src.core.multi_factor_scorer import MultiFactorScorer, StockPoolFilter, Alp
 from src.core.ai_analyzer import AIAnalyzer
 from src.core.portfolio_optimizer import PortfolioOptimizer, RiskManager
 from src.core.backtest import BacktestEngine, BacktestConfig
+from src.core.china_analyzer import ChinaMarketAdjuster
+from src.core.china_rules import ChinaTradingRules
 from src.data.source import create_data_source, DataSourceBase
 from src.output.report_generator import ReportGenerator
 from src.utils.logger import setup_logger, init_logging
@@ -53,6 +55,9 @@ class StockSelectionSystem:
         self.risk_manager = RiskManager(config)
         self.report_generator = ReportGenerator(config)
         self.stock_pool_filter = StockPoolFilter(config)
+        # v2.2 中国国情模块
+        self.china_adjuster = ChinaMarketAdjuster(config)
+        self.china_rules = ChinaTradingRules()
 
     def load_market_data(self, days: int = 250) -> Dict:
         """加载市场数据"""
@@ -134,7 +139,7 @@ class StockSelectionSystem:
                      top_k: int = 5) -> Dict:
         """运行完整分析流程"""
         logger.info("=" * 50)
-        logger.info("股票智能选择系统 v2.1")
+        logger.info("股票智能选择系统 v2.2（中国国情定制版）")
         logger.info("=" * 50)
 
         # 1. 加载数据
@@ -253,6 +258,22 @@ class StockSelectionSystem:
                     current_price=float(stock.get('current_price', 20.0))
                 )
 
+                # v2.2 中国国情调整（政策/日历/资金信号/风险）
+                base_score = score.total_score
+                china_result = self.china_adjuster.adjust_score(
+                    base_score=base_score,
+                    stock_code=stock['code'],
+                    industry=stock.get('industry', ''),
+                    stock_data=stock
+                )
+                score.total_score = china_result.adjusted_score
+
+                # 记录调整明细（供报告使用）
+                if not hasattr(score, 'china_notes'):
+                    score.china_notes = []
+                score.china_notes = china_result.notes
+                score.china_adjustment = china_result.total_adjustment
+
                 stock_scores.append(score)
             except (KeyError, ValueError, TypeError) as e:
                 logger.warning(f"股票 {stock.get('code', '?')} 评分失败: {e}")
@@ -342,7 +363,7 @@ def main():
     system = StockSelectionSystem(config, data_source)
 
     logger.info("=" * 60)
-    logger.info("股票智能选择系统 v2.1")
+    logger.info("股票智能选择系统 v2.2（中国国情定制版）")
     logger.info("=" * 60)
 
     # 运行分析
@@ -372,6 +393,25 @@ def main():
         logger.info(f"  {i}. {score.stock_name} ({score.stock_code}): "
                     f"{score.total_score:.1f}分 | {score.get_recommendation()} | "
                     f"信心度: {score.confidence:.0%}")
+        # 显示中国国情调整明细
+        china_adj = getattr(score, 'china_adjustment', 0)
+        if china_adj and abs(china_adj) > 0.5:
+            logger.info(f"     国情调整: {china_adj:+.1f}分")
+        for note in getattr(score, 'china_notes', []):
+            logger.info(f"     - {note}")
+
+    # 输出A股市场特征提示
+    logger.info("")
+    logger.info("A股市场特征提示:")
+    from datetime import date as _date
+    today = _date.today()
+    calendar_effects = system.china_adjuster.calendar_analyzer.analyze(today)
+    if calendar_effects:
+        for effect in calendar_effects:
+            logger.info(f"  [{effect.name}] {effect.description} "
+                        f"({effect.score_adjustment:+.1f}分)")
+    else:
+        logger.info("  当前无特殊日历效应")
 
     # 输出组合配置
     logger.info("")

@@ -8,6 +8,11 @@ v2.1 新增:
 - BacktestEngine: 回测引擎
 - 支持买入持有、止损止盈、再平衡策略
 - 计算完整绩效指标（年化收益、夏普比率、最大回撤等）
+
+v2.2 新增 — 中国国情定制:
+- A股涨跌停执行约束（涨停无法买入/跌停无法卖出）
+- T+1 交易约束显式校验
+- 板块识别（不同板块涨跌停幅度不同）
 """
 
 from datetime import datetime, timedelta
@@ -19,6 +24,9 @@ import pandas as pd
 from src.config import Config, get_config
 from src.models import BacktestResult
 from src.utils.logger import get_logger
+from src.core.china_rules import (
+    is_limit_up, is_limit_down, calculate_limit_prices, check_t1_constraint
+)
 
 logger = get_logger(__name__)
 
@@ -70,6 +78,48 @@ class BacktestEngine:
         self.trades: List[Trade] = []
         self.equity_curve: List[float] = []
         self.daily_returns: List[float] = []
+        # v2.2 A股执行约束统计
+        self.limit_up_buy_blocked: int = 0     # 涨停无法买入次数
+        self.limit_down_sell_blocked: int = 0  # 跌停无法卖出次数
+        self.t1_violations_prevented: int = 0  # T+1约束拦截次数
+
+    def _get_prev_close(self, code: str, date,
+                        price_data: Dict[str, pd.DataFrame]) -> Optional[float]:
+        """获取前一交易日收盘价（用于涨跌停价计算）"""
+        df = price_data.get(code)
+        if df is None:
+            return None
+        prev_dates = df.index[df.index < date]
+        if len(prev_dates) == 0:
+            return None
+        return float(df.loc[prev_dates[-1], 'close'])
+
+    def _is_price_limit_enabled(self) -> bool:
+        """是否启用涨跌停约束"""
+        china_cfg = getattr(self.config, 'china_market', None)
+        if china_cfg is None:
+            return True
+        return getattr(china_cfg, 'enable_price_limit', True)
+
+    def _buy_blocked_by_limit(self, code: str, current_price: float, date,
+                              price_data: Dict[str, pd.DataFrame]) -> bool:
+        """涨停无法买入（A股制度：涨停时买盘远大于卖盘）"""
+        if not self._is_price_limit_enabled():
+            return False
+        prev_close = self._get_prev_close(code, date, price_data)
+        if prev_close is None or prev_close <= 0:
+            return False
+        return is_limit_up(current_price, prev_close, code)
+
+    def _sell_blocked_by_limit(self, code: str, current_price: float, date,
+                               price_data: Dict[str, pd.DataFrame]) -> bool:
+        """跌停无法卖出（A股制度：跌停时卖盘远大于买盘，止损失效）"""
+        if not self._is_price_limit_enabled():
+            return False
+        prev_close = self._get_prev_close(code, date, price_data)
+        if prev_close is None or prev_close <= 0:
+            return False
+        return is_limit_down(current_price, prev_close, code)
 
     def run(self, price_data: Dict[str, pd.DataFrame],
             stock_scores: Dict[str, float],
@@ -152,6 +202,19 @@ class BacktestEngine:
                     exit_reason = 'max_hold'
 
                 if exit_reason:
+                    # v2.2 A股执行约束1: T+1（当日买入次日才能卖出）
+                    if not check_t1_constraint(pos['entry_date'], date):
+                        self.t1_violations_prevented += 1
+                        exit_reason = None  # 延迟到次日卖出
+
+                if exit_reason:
+                    # v2.2 A股执行约束2: 跌停无法卖出（止损失效，风险延续）
+                    if self._sell_blocked_by_limit(code, current_price, date, price_data):
+                        self.limit_down_sell_blocked += 1
+                        logger.debug(f"{date.date()} {code} 触发{exit_reason}但跌停无法卖出，持仓延续")
+                        exit_reason = None  # 无法卖出，持仓延续
+
+                if exit_reason:
                     # 执行卖出
                     sell_price = current_price * (1 - self.bt_config.slippage)
                     proceeds = sell_price * pos['shares']
@@ -190,6 +253,13 @@ class BacktestEngine:
                         continue
 
                     current_price = float(price_data[code].loc[date, 'close'])
+
+                    # v2.2 A股执行约束3: 涨停无法买入（一字板买不进）
+                    if self._buy_blocked_by_limit(code, current_price, date, price_data):
+                        self.limit_up_buy_blocked += 1
+                        logger.debug(f"{date.date()} {code} 涨停，无法买入，跳过")
+                        continue
+
                     buy_price = current_price * (1 + self.bt_config.slippage)
                     alloc = capital * self.bt_config.position_size
 
@@ -258,6 +328,11 @@ class BacktestEngine:
         logger.info(f"回测完成: 总收益{result.total_return:.2%}, "
                     f"夏普比率{result.sharpe_ratio:.2f}, "
                     f"最大回撤{result.max_drawdown:.2%}")
+        # v2.2 A股执行约束统计
+        if self.limit_up_buy_blocked or self.limit_down_sell_blocked or self.t1_violations_prevented:
+            logger.info(f"A股约束执行: 涨停拒买{self.limit_up_buy_blocked}次, "
+                        f"跌停拒卖{self.limit_down_sell_blocked}次, "
+                        f"T+1拦截{self.t1_violations_prevented}次")
         return result
 
     def _calculate_metrics(self, start_date: datetime, end_date: datetime) -> BacktestResult:

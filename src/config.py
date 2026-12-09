@@ -75,6 +75,41 @@ class PortfolioConfig:
 
 
 @dataclass
+class ChinaMarketConfig:
+    """
+    中国国情市场配置（v2.2新增）
+
+    针对A股市场特色的定制参数：
+    - 政策因子开关与权重
+    - 日历效应开关
+    - 资金信号权重
+    - 风险惩罚系数
+    """
+    # 开关
+    enable_policy_factor: bool = True       # 产业政策因子
+    enable_calendar_effect: bool = True     # 日历效应
+    enable_capital_signal: bool = True      # 资金行为信号
+    enable_risk_flag: bool = True           # 特有风险标记
+    enable_price_limit: bool = True         # 涨跌停约束（回测）
+
+    # 评分调整上限（防止国情因子喧宾夺主）
+    policy_max_adjust: float = 3.0
+    calendar_max_adjust: float = 4.0
+    signal_max_adjust: float = 5.0
+    total_max_adjust: float = 10.0
+
+    # 风险惩罚系数
+    goodwill_penalty: float = 1.0           # 商誉风险惩罚系数
+    pledge_penalty: float = 1.0             # 质押风险惩罚系数
+    st_penalty: float = 10.0                # ST惩罚
+    investigation_penalty: float = 12.0     # 立案调查惩罚
+
+    # 风险阈值
+    goodwill_warning_ratio: float = 15.0    # 商誉/净资产警告阈值（%）
+    pledge_warning_ratio: float = 50.0      # 质押比例警告阈值（%）
+
+
+@dataclass
 class DataConfig:
     """数据配置"""
     data_root: str = "data"
@@ -104,13 +139,14 @@ class ModelConfig:
 class Config:
     """系统配置主类"""
     system_name: str = "股票智能选择系统"
-    version: str = "2.0.0"
+    version: str = "2.2.0"
     
     macro: MacroConfig = field(default_factory=MacroConfig)
     scoring: StockScoringConfig = field(default_factory=StockScoringConfig)
     portfolio: PortfolioConfig = field(default_factory=PortfolioConfig)
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
+    china_market: ChinaMarketConfig = field(default_factory=ChinaMarketConfig)
     
     # 市场状态配置
     market_regimes: Dict[str, Dict[str, Any]] = field(default_factory=lambda: {
@@ -147,11 +183,19 @@ class Config:
         return config
     
     def _load_from_dict(self, data: Dict[str, Any]) -> None:
-        """从字典加载配置"""
+        """从字典加载配置（支持嵌套dataclass）"""
+        from dataclasses import fields, is_dataclass
+
         for key, value in data.items():
             if hasattr(self, key):
                 attr = getattr(self, key)
-                if hasattr(attr, '_load_from_dict'):
+                if is_dataclass(attr) and isinstance(value, dict):
+                    # 嵌套dataclass：逐字段加载，保留默认值
+                    valid_names = {f.name for f in fields(attr)}
+                    for field_name, field_value in value.items():
+                        if field_name in valid_names:
+                            setattr(attr, field_name, field_value)
+                elif hasattr(attr, '_load_from_dict'):
                     attr._load_from_dict(value)
                 else:
                     setattr(self, key, value)
@@ -179,12 +223,16 @@ class Config:
                 json.dump(data, f, indent=2, ensure_ascii=False)
     
     def _to_dict(self) -> Dict[str, Any]:
-        """转换为字典"""
+        """转换为字典（支持嵌套dataclass）"""
+        from dataclasses import is_dataclass, asdict
+
         data = {}
         for key in dir(self):
             if not key.startswith('_'):
                 attr = getattr(self, key)
-                if hasattr(attr, '_to_dict'):
+                if is_dataclass(attr) and not isinstance(attr, type):
+                    data[key] = asdict(attr)
+                elif hasattr(attr, '_to_dict'):
                     data[key] = attr._to_dict()
                 elif isinstance(attr, (str, int, float, bool, list, dict)):
                     data[key] = attr
