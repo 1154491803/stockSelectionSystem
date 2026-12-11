@@ -676,18 +676,21 @@ class QuantCubeEngine:
         remaining = set(flexible)
         leftover = 1.0
 
+        # 注意：迭代一律使用 flexible 列表的规范顺序（而非set迭代顺序），
+        # 避免Python字符串哈希随机化导致跨进程输出顺序不确定
         while remaining and leftover > 1e-12:
-            raw_sum = sum(raw[k] for k in remaining)
+            ordered_remaining = [k for k in flexible if k in remaining]
+            raw_sum = sum(raw[k] for k in ordered_remaining)
             if raw_sum <= 1e-12:
                 # 剩余策略原始权重全0 → 等分
-                share = leftover / len(remaining)
-                for k in remaining:
+                share = leftover / len(ordered_remaining)
+                for k in ordered_remaining:
                     result[k] = share
                 remaining = set()
                 break
 
             # 本轮达到上限的策略
-            frozen = [k for k in remaining
+            frozen = [k for k in ordered_remaining
                       if leftover * raw[k] / raw_sum >= cap]
             if frozen:
                 for k in frozen:
@@ -696,7 +699,7 @@ class QuantCubeEngine:
                 leftover -= cap * len(frozen)
             else:
                 # 无人达上限 → 剩余权重全部分配完毕
-                for k in remaining:
+                for k in ordered_remaining:
                     result[k] = leftover * raw[k] / raw_sum
                 remaining = set()
                 leftover = 0.0
