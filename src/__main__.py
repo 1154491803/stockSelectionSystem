@@ -32,6 +32,7 @@ from src.core.portfolio_optimizer import PortfolioOptimizer, RiskManager
 from src.core.backtest import BacktestEngine, BacktestConfig
 from src.core.china_analyzer import ChinaMarketAdjuster
 from src.core.china_rules import ChinaTradingRules
+from src.core.quant_cube import QuantCubeEngine, CubeAnalysis
 from src.data.source import create_data_source, DataSourceBase
 from src.output.report_generator import ReportGenerator
 from src.utils.logger import setup_logger, init_logging
@@ -58,6 +59,8 @@ class StockSelectionSystem:
         # v2.2 中国国情模块
         self.china_adjuster = ChinaMarketAdjuster(config)
         self.china_rules = ChinaTradingRules()
+        # v2.3 量化魔方模块（对标幻方AI量化方法论）
+        self.quant_cube_engine = QuantCubeEngine(config)
 
     def load_market_data(self, days: int = 250) -> Dict:
         """加载市场数据"""
@@ -139,7 +142,7 @@ class StockSelectionSystem:
                      top_k: int = 5) -> Dict:
         """运行完整分析流程"""
         logger.info("=" * 50)
-        logger.info("股票智能选择系统 v2.2（中国国情定制版）")
+        logger.info("股票智能选择系统 v2.3（量化魔方版）")
         logger.info("=" * 50)
 
         # 1. 加载数据
@@ -158,6 +161,9 @@ class StockSelectionSystem:
         logger.info("正在评分股票...")
         stock_scores = self._score_stocks(stock_pool, market_analysis)
 
+        # 4.5 量化魔方分析 + 评分融合（v2.3，对标幻方AI量化方法论）
+        cube_analysis = self._run_quant_cube(stock_pool, data, stock_scores)
+
         # 5. 组合优化
         logger.info("正在优化组合配置...")
         allocations = self._optimize_portfolio(stock_scores, market_analysis)
@@ -171,13 +177,15 @@ class StockSelectionSystem:
         # 7. 生成报告
         logger.info("正在生成报告...")
         reports = self.report_generator.generate_all_reports(
-            stock_scores, allocations, market_analysis
+            stock_scores, allocations, market_analysis,
+            cube_analysis=cube_analysis
         )
 
         return {
             'stock_scores': stock_scores,
             'allocations': allocations,
             'market_analysis': market_analysis,
+            'cube_analysis': cube_analysis,
             'reports': reports,
             'backtest_result': backtest_result
         }
@@ -281,6 +289,67 @@ class StockSelectionSystem:
 
         return stock_scores
 
+    def _run_quant_cube(self, stock_pool: List[Dict], data: Dict,
+                        stock_scores: List) -> Optional[CubeAnalysis]:
+        """
+        运行量化魔方并融合评分（v2.3）
+
+        流程：
+        1. 获取股票池行情数据
+        2. 运行魔方引擎（因子库→IC评估→策略工厂→风险预算）
+        3. 按 fusion_alpha 融合到现有评分
+        """
+        if not self.config.quant_cube.enable:
+            return None
+
+        logger.info("正在运行量化魔方分析...")
+
+        # 获取行情数据
+        price_data = {}
+        for stock in stock_pool:
+            code = stock.get('code', '')
+            if not code:
+                continue
+            df = self.data_source.get_daily_data(
+                code, data['start_date'], data['end_date']
+            )
+            if not df.empty:
+                price_data[code] = df
+
+        if not price_data:
+            logger.warning("量化魔方：无行情数据，跳过")
+            return None
+
+        try:
+            cube_analysis = self.quant_cube_engine.analyze(stock_pool, price_data)
+        except Exception as e:
+            logger.warning(f"量化魔方运行失败（不影响主流程）: {e}")
+            return None
+
+        if cube_analysis is None:
+            return None
+
+        # 融合评分
+        alpha = self.config.quant_cube.fusion_alpha
+        score_map = {s.stock_code: s for s in stock_scores}
+        fused_count = 0
+        for code, cube_result in cube_analysis.scores.items():
+            score = score_map.get(code)
+            if score is None:
+                continue
+            score.cube_score = cube_result.ensemble_score
+            score.cube_rank = cube_result.cube_rank
+            score.cube_risk_budget = cube_result.risk_budget
+            score.cube_notes = cube_result.notes
+            score.total_score = QuantCubeEngine.fuse_scores(
+                score.total_score, cube_result.ensemble_score, alpha)
+            fused_count += 1
+
+        logger.info(f"量化魔方融合完成: {fused_count}只股票, "
+                    f"融合权重α={alpha:.0%}, "
+                    f"熔断策略{len(cube_analysis.breakers_tripped)}个")
+        return cube_analysis
+
     def _optimize_portfolio(self, stock_scores: List, market_analysis: Dict) -> List:
         """优化组合配置"""
         stock_dicts = []
@@ -363,7 +432,7 @@ def main():
     system = StockSelectionSystem(config, data_source)
 
     logger.info("=" * 60)
-    logger.info("股票智能选择系统 v2.2（中国国情定制版）")
+    logger.info("股票智能选择系统 v2.3（量化魔方版）")
     logger.info("=" * 60)
 
     # 运行分析
@@ -393,12 +462,38 @@ def main():
         logger.info(f"  {i}. {score.stock_name} ({score.stock_code}): "
                     f"{score.total_score:.1f}分 | {score.get_recommendation()} | "
                     f"信心度: {score.confidence:.0%}")
+        # 显示量化魔方评分（v2.3）
+        if getattr(score, 'cube_score', 0):
+            logger.info(f"     魔方分: {score.cube_score:.1f} "
+                        f"(排名#{score.cube_rank}, "
+                        f"风险预算{score.cube_risk_budget:.1%})")
         # 显示中国国情调整明细
         china_adj = getattr(score, 'china_adjustment', 0)
         if china_adj and abs(china_adj) > 0.5:
             logger.info(f"     国情调整: {china_adj:+.1f}分")
         for note in getattr(score, 'china_notes', []):
             logger.info(f"     - {note}")
+
+    # 输出量化魔方摘要（v2.3）
+    cube = result.get('cube_analysis')
+    if cube is not None:
+        logger.info("")
+        logger.info("量化魔方 (对标幻方AI量化方法论):")
+        logger.info(f"  覆盖{cube.n_stocks}只股票, "
+                    f"IC评估{cube.n_sample_dates}个采样日")
+        # Top3有效因子
+        top_factors = sorted(cube.factor_ic.items(),
+                             key=lambda x: abs(x[1].get('ic_ir', 0)),
+                             reverse=True)[:3]
+        for name, info in top_factors:
+            logger.info(f"  有效因子: {name} IC={info['ic_mean']:.3f} "
+                        f"ICIR={info['ic_ir']:.3f}")
+        # 策略权重
+        weight_str = ', '.join(f"{k}{v:.0%}"
+                               for k, v in cube.strategy_weights.items())
+        logger.info(f"  策略权重: {weight_str}")
+        if cube.breakers_tripped:
+            logger.info(f"  ⚠️ 熔断策略: {', '.join(cube.breakers_tripped)}")
 
     # 输出A股市场特征提示
     logger.info("")

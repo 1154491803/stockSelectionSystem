@@ -126,6 +126,11 @@ class StockScore:
     take_profit_price: float = 0.0
     analysis_summary: str = ""
     investment_rationale: str = ""
+    # v2.3 量化魔方（对标幻方AI量化方法论）
+    cube_score: float = 0.0          # 魔方集成评分（0-100）
+    cube_rank: int = 0               # 魔方排名
+    cube_risk_budget: float = 0.0    # CVaR风险预算
+    cube_notes: List[str] = field(default_factory=list)
     
     def get_recommendation(self) -> str:
         """获取投资建议"""

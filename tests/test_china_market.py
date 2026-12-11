@@ -589,7 +589,7 @@ class TestChinaMarketConfig(unittest.TestCase):
     def test_config_version(self):
         """测试版本号"""
         config = Config()
-        self.assertEqual(config.version, '2.2.0')
+        self.assertEqual(config.version, '2.3.0')
 
 
 if __name__ == '__main__':

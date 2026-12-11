@@ -12,6 +12,7 @@ import os
 
 from src.config import Config, get_config
 from src.models import StockScore, BacktestResult, PortfolioAllocation
+from src.core.quant_cube import CubeAnalysis
 
 
 class ReportGenerator:
@@ -110,9 +111,87 @@ class ReportGenerator:
         
         return str(filepath)
     
+    def generate_quant_cube_report(self, cube_analysis: CubeAnalysis,
+                                   fusion_alpha: float = 0.30) -> str:
+        """生成量化魔方报告（v2.3，对标幻方AI量化方法论）"""
+        if cube_analysis is None:
+            return "# 🎲 量化魔方报告\n\n本次运行未启用量化魔方或数据不足。"
+
+        report = "# 🎲 量化魔方报告\n\n"
+        report += f"**生成时间**: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+        report += "> 对标梁文锋（幻方量化）AI量化方法论：三层策略池架构\n"
+        report += "> （因子库 → 策略工厂 → CVaR风险预算+熔断）\n\n"
+
+        report += "## 🧊 分析概览\n\n"
+        report += f"- **覆盖股票**: {cube_analysis.n_stocks}只\n"
+        if cube_analysis.sample_window:
+            report += f"- **IC评估窗口**: {cube_analysis.sample_window[0]} ~ {cube_analysis.sample_window[1]}\n"
+        report += f"- **采样日期数**: {cube_analysis.n_sample_dates}\n"
+        report += f"- **融合权重**: final = (1-{fusion_alpha:.0%})×基础分 + {fusion_alpha:.0%}×魔方分\n\n"
+
+        # 因子IC表
+        report += "## 📐 因子有效性（Rank IC / ICIR）\n\n"
+        report += "| 因子 | IC均值 | ICIR | 连续负IC | 样本数 |\n"
+        report += "|------|--------|------|----------|--------|\n"
+        sorted_factors = sorted(cube_analysis.factor_ic.items(),
+                                key=lambda x: abs(x[1].get('ic_ir', 0)),
+                                reverse=True)
+        for name, info in sorted_factors:
+            report += (f"| {name} | {info['ic_mean']:.3f} | "
+                       f"{info['ic_ir']:.3f} | {info['consec_neg']} | "
+                       f"{info['n_samples']} |\n")
+
+        # 策略权重表
+        report += "\n## 🏭 策略工厂（ICIR驱动动态权重）\n\n"
+        report += "| 策略 | 集成权重 | IC均值 | ICIR | 状态 |\n"
+        report += "|------|----------|--------|------|------|\n"
+        for name, weight in cube_analysis.strategy_weights.items():
+            ic_info = cube_analysis.strategy_ic.get(name, {})
+            status = '🔴 熔断' if name in cube_analysis.breakers_tripped else '✅ 正常'
+            report += (f"| {name} | {weight:.1%} | "
+                       f"{ic_info.get('ic_mean', 0):.3f} | "
+                       f"{ic_info.get('ic_ir', 0):.3f} | {status} |\n")
+
+        # 股票魔方评分表
+        report += "\n## 🏆 魔方评分榜单\n\n"
+        report += "| 排名 | 代码 | 名称 | 魔方分 | 价量 | 基本面 | 另类 | 聪明钱 | 风险预算 | CVaR95 |\n"
+        report += "|------|------|------|--------|------|--------|------|--------|----------|--------|\n"
+        ranked = sorted(cube_analysis.scores.values(),
+                        key=lambda r: r.cube_rank)
+        for r in ranked:
+            dim = r.dimension_scores
+            report += (f"| {r.cube_rank} | {r.stock_code} | {r.stock_name} | "
+                       f"{r.ensemble_score:.1f} | "
+                       f"{dim.get('price_volume', 0):.1f} | "
+                       f"{dim.get('fundamental', 0):.1f} | "
+                       f"{dim.get('alternative', 0):.1f} | "
+                       f"{dim.get('smart_money', 0):.1f} | "
+                       f"{r.risk_budget:.1%} | {r.cvar_95:.2%} |\n")
+
+        # 策略分明细（Top5）
+        report += "\n## 🔍 Top5 策略分明细\n\n"
+        for r in ranked[:5]:
+            report += f"### {r.cube_rank}. {r.stock_name} ({r.stock_code})\n\n"
+            report += "| 策略 | 得分 |\n|------|------|\n"
+            for sname, sscore in sorted(r.strategy_scores.items(),
+                                        key=lambda x: x[1], reverse=True):
+                report += f"| {sname} | {sscore:.1f} |\n"
+            if r.notes:
+                report += f"\n> ⚠️ {'; '.join(r.notes)}\n"
+            report += "\n"
+
+        report += "## ⚠️ 方法论说明与风险提示\n\n"
+        report += "1. 因子构成对标幻方公开资料：价量40%/基本面30%/另类20%/聪明钱10%\n"
+        report += "2. IC评估基于历史截面秩相关，样本内有效≠样本外有效\n"
+        report += "3. 熔断机制：策略连续负IC达阈值自动剔除（权重归零）\n"
+        report += "4. 本报告仅供研究参考，不构成投资建议\n"
+
+        return report
+
     def generate_all_reports(self, stock_scores: List[StockScore],
                             allocations: List[PortfolioAllocation],
-                            market_condition: Dict = None) -> Dict[str, str]:
+                            market_condition: Dict = None,
+                            cube_analysis: CubeAnalysis = None) -> Dict[str, str]:
         """生成所有报告"""
         reports = {}
         
@@ -129,5 +208,12 @@ class ReportGenerator:
         reports['portfolio_allocation'] = self.save_report(
             portfolio_report, 'portfolio_allocation'
         )
+
+        # v2.3 量化魔方报告
+        if cube_analysis is not None:
+            cube_report = self.generate_quant_cube_report(cube_analysis)
+            reports['quant_cube'] = self.save_report(
+                cube_report, 'quant_cube'
+            )
         
         return reports

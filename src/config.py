@@ -110,6 +110,41 @@ class ChinaMarketConfig:
 
 
 @dataclass
+class QuantCubeConfig:
+    """
+    量化魔方配置（v2.3新增）
+
+    对标梁文锋（幻方量化）AI量化方法论：
+    - 因子维度权重对标其公开因子构成（价量40/基本面30/另类20）
+    - 三层策略池：因子库 → 策略工厂（ICIR动态权重）→ CVaR风险预算+熔断
+    """
+    # 开关与融合
+    enable: bool = True
+    fusion_alpha: float = 0.30           # 魔方分融合权重 final=(1-α)×基础分+α×魔方分
+
+    # 因子维度权重（对标幻方因子构成，总和=1.0）
+    weight_price_volume: float = 0.40    # 价量因子
+    weight_fundamental: float = 0.30     # 基本面因子
+    weight_alternative: float = 0.20     # 另类数据因子
+    weight_smart_money: float = 0.10     # 聪明钱因子（北向/两融/增减持）
+
+    # IC评估参数
+    ic_horizon_days: int = 20            # 前向收益窗口（交易日）
+    ic_sample_interval: int = 10         # 采样间隔（交易日）
+    min_sample_dates: int = 5            # 最少采样日期数（不足则跳过魔方）
+
+    # 策略工厂
+    breaker_consecutive_loss: int = 3    # 连续负IC期数≥此值 → 策略熔断
+    max_strategy_weight: float = 0.50    # 单策略权重上限（集中度风控，对标多策略有机组合）
+
+    # CVaR风险预算
+    risk_target_vol: float = 0.20        # 目标年化波动率
+    risk_base_budget: float = 0.10       # 基础风险预算
+    risk_min_budget: float = 0.02        # 预算下限
+    risk_max_budget: float = 0.25        # 预算上限
+
+
+@dataclass
 class DataConfig:
     """数据配置"""
     data_root: str = "data"
@@ -139,7 +174,7 @@ class ModelConfig:
 class Config:
     """系统配置主类"""
     system_name: str = "股票智能选择系统"
-    version: str = "2.2.0"
+    version: str = "2.3.0"
     
     macro: MacroConfig = field(default_factory=MacroConfig)
     scoring: StockScoringConfig = field(default_factory=StockScoringConfig)
@@ -147,6 +182,7 @@ class Config:
     data: DataConfig = field(default_factory=DataConfig)
     model: ModelConfig = field(default_factory=ModelConfig)
     china_market: ChinaMarketConfig = field(default_factory=ChinaMarketConfig)
+    quant_cube: QuantCubeConfig = field(default_factory=QuantCubeConfig)
     
     # 市场状态配置
     market_regimes: Dict[str, Dict[str, Any]] = field(default_factory=lambda: {
